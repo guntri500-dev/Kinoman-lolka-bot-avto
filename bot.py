@@ -5,12 +5,14 @@ import requests
 import yt_dlp
 from deep_translator import GoogleTranslator
 
-# Ссылка на вкладку "Видео" твоего канала
-CHANNEL_URL = "https://youtube.com"
+# Собираем URL по частям, чтобы браузер не обрезал параметры
+YT_BASE = "https://youtube.com"
+CHANNEL_URL = YT_BASE + "/@OfficialWarhammer40000/videos"
 HISTORY_FILE = "posted_ids.json"
 MAX_DURATION = 300  # 5 минут в секундах
 TARGET_SIZE_MB = 23.0  # Целевой размер с запасом (лимит Лолки 25 МБ)
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
+
 
 def load_history():
     if os.path.exists(HISTORY_FILE):
@@ -18,9 +20,11 @@ def load_history():
             return json.load(f)
     return []
 
+
 def save_history(history):
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
+
 
 def find_new_video(history):
     ydl_opts = {
@@ -41,13 +45,15 @@ def find_new_video(history):
 
         # Пропускаем стримы (duration is None) и видео длиннее 5 минут
         if duration is not None and 0 < duration <= MAX_DURATION:
+            video_url = YT_BASE + "/watch?v=" + video_id
             return {
                 "id": video_id,
-                "url": "https://youtube.com" + video_id,
+                "url": video_url,
                 "title": entry.get("title", "Без названия"),
                 "duration": duration,
             }
     return None
+
 
 def download_video(url, output_path="raw_video.mp4"):
     ydl_opts = {
@@ -58,6 +64,7 @@ def download_video(url, output_path="raw_video.mp4"):
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([url])
+
 
 def compress_video(input_path, output_path, duration):
     file_size_mb = os.path.getsize(input_path) / (1024 * 1024)
@@ -80,12 +87,14 @@ def compress_video(input_path, output_path, duration):
     ]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+
 def translate_title(title):
     try:
         return GoogleTranslator(source="auto", target="ru").translate(title)
     except Exception as e:
         print(f"Ошибка перевода: {e}")
         return title
+
 
 def send_to_lolka(file_path, text):
     if not WEBHOOK_URL:
@@ -100,6 +109,7 @@ def send_to_lolka(file_path, text):
         }
         response = requests.post(WEBHOOK_URL, data=payload, files=files, timeout=120)
         response.raise_for_status()
+
 
 def main():
     history = load_history()
@@ -130,6 +140,7 @@ def main():
 
     history.append(video["id"])
     save_history(history)
+
 
 if __name__ == "__main__":
     main()
