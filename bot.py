@@ -5,12 +5,11 @@ import requests
 import yt_dlp
 from deep_translator import GoogleTranslator
 
-CHANNEL_URL = "https://www.youtube.com/@OfficialWarhammer40000/videos"
+CHANNEL_URL = "https://youtube.com"
 POSTED_FILE = "posted_ids.json"
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 MAX_DURATION = 300
 TARGET_SIZE_MB = 24
-
 
 def load_posted_ids():
     if not os.path.exists(POSTED_FILE):
@@ -21,11 +20,9 @@ def load_posted_ids():
         except json.JSONDecodeError:
             return []
 
-
 def save_posted_ids(ids):
     with open(POSTED_FILE, "w", encoding="utf-8") as f:
         json.dump(ids, f, ensure_ascii=False, indent=2)
-
 
 def find_new_video(posted_ids):
     ydl_opts = {
@@ -48,22 +45,25 @@ def find_new_video(posted_ids):
             return vid_id, title, duration
     return None, None, None
 
-
 def download_video(video_id, output_path="raw_video.mp4"):
     if os.path.exists(output_path):
         os.remove(output_path)
 
-    # Используем префикс ytsearch1: вместо URL, чтобы избежать проблем со слэшами и доменами
     query = f"ytsearch1:{video_id}"
     ydl_opts = {
         "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "outtmpl": output_path,
         "merge_output_format": "mp4",
+        "remote_components": ["ejs:github"],
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android_vr", "tv", "web"]
+            }
+        },
         "quiet": False,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([query])
-
 
 def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
     if os.path.exists(output_path):
@@ -80,7 +80,6 @@ def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
     ]
     duration = float(subprocess.check_output(probe_cmd).decode().strip())
 
-    # Расчёт битрейта с запасом под целевой размер 24 МБ
     target_total_kbps = int((TARGET_SIZE_MB * 8192) / duration * 0.9)
     audio_kbps = 96
     video_kbps = max(target_total_kbps - audio_kbps, 250)
@@ -95,14 +94,12 @@ def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
     ]
     subprocess.run(cmd, check=True)
 
-
 def translate_title(title):
     try:
         return GoogleTranslator(source="auto", target="ru").translate(title)
     except Exception as e:
         print(f"Ошибка перевода: {e}")
         return title
-
 
 def send_to_lolka(video_path, caption):
     if not WEBHOOK_URL:
@@ -124,7 +121,6 @@ def send_to_lolka(video_path, caption):
     print(f"Тело ответа: {response.text}")
     response.raise_for_status()
 
-
 def main():
     posted_ids = load_posted_ids()
     vid_id, title, duration = find_new_video(posted_ids)
@@ -145,7 +141,6 @@ def main():
     posted_ids.append(vid_id)
     save_posted_ids(posted_ids)
     print("Готово! ID видео сохранён.")
-
 
 if __name__ == "__main__":
     main()
