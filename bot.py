@@ -3,14 +3,14 @@ import json
 import subprocess
 import requests
 import yt_dlp
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 
-CHANNEL_URL = "https://youtube.com/@OfficialWarhammer40000/videos"
+CHANNEL_URL = "https://youtube.com"
 POSTED_FILE = "posted_ids.json"
-COOKIES_FILE = "cookies.txt"  # <--- Путь к файлу куки
+COOKIES_FILE = "cookies.txt"
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 MAX_DURATION = 300
-TARGET_SIZE_MB = 24
+TARGET_SIZE_MB = 20  # Безопасный запас под лимит 25 МБ
 
 
 def load_posted_ids():
@@ -34,7 +34,7 @@ def find_new_video(posted_ids):
         "playlistend": 10,
         "quiet": True,
     }
-    if os.path.exists(COOKIES_FILE):  # <--- Подключаем куки для чтения канала
+    if os.path.exists(COOKIES_FILE):
         ydl_opts["cookiefile"] = COOKIES_FILE
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -65,7 +65,7 @@ def download_video(video_id, output_path="raw_video.mp4"):
         "remote_components": ["ejs:github"],
         "quiet": False,
     }
-    if os.path.exists(COOKIES_FILE):  # <--- Подключаем куки для скачивания видео
+    if os.path.exists(COOKIES_FILE):
         ydl_opts["cookiefile"] = COOKIES_FILE
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -105,19 +105,31 @@ def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
 def translate_title(title):
     try:
         return GoogleTranslator(source="auto", target="ru").translate(title)
-    except Exception as e:
-        print(f"Ошибка перевода: {e}")
-        return title
+    except Exception:
+        try:
+            return MyMemoryTranslator(source="en-GB", target="ru-RU").translate(title)
+        except Exception as e:
+            print(f"Ошибка перевода: {e}")
+            return title
 
 
 def send_to_lolka(video_path, caption):
     if not WEBHOOK_URL:
         raise ValueError("Не задан секрет LOLKA_WEBHOOK_URL")
 
-    payload = {"content": caption}
+    filename = "warhammer_video.mp4"
+    payload = {
+        "content": caption,
+        "attachments": [
+            {
+                "id": 0,
+                "filename": filename
+            }
+        ]
+    }
     with open(video_path, "rb") as f:
         files = {
-            "file": ("warhammer_video.mp4", f, "video/mp4")
+            "files[0]": (filename, f, "video/mp4")
         }
         response = requests.post(
             WEBHOOK_URL,
