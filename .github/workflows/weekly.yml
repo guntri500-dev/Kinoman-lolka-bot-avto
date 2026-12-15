@@ -32,11 +32,19 @@ jobs:
           pip install --upgrade pip
           pip install -U "yt-dlp[default]" requests deep-translator
 
+      - name: Создание файла cookies.txt
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: printf "%s\n" "$YT_COOKIES" > cookies.txt
+
       - name: Run python bot.py
         env:
           LOLKA_WEBHOOK_URL: ${{ secrets.LOLKA_WEBHOOK_URL }}
-          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: python bot.py
+
+      - name: Удаление cookies.txt
+        if: always()
+        run: rm -f cookies.txt
 
       - name: Сохранение posted_ids.json
         run: |
