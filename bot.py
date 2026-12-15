@@ -5,9 +5,7 @@ import requests
 import yt_dlp
 from deep_translator import GoogleTranslator
 
-# Собираем URL по частям, чтобы браузер не обрезал параметры
-YT_BASE = "https://youtube.com"
-CHANNEL_URL = YT_BASE + "/@OfficialWarhammer40000/videos"
+CHANNEL_HANDLE = "@OfficialWarhammer40000"
 HISTORY_FILE = "posted_ids.json"
 MAX_DURATION = 300  # 5 минут в секундах
 TARGET_SIZE_MB = 23.0  # Целевой размер с запасом (лимит Лолки 25 МБ)
@@ -29,11 +27,13 @@ def save_history(history):
 def find_new_video(history):
     ydl_opts = {
         "extract_flat": True,
-        "playlistend": 15,  # Проверяем последние 15 видео на канале
+        "playlistend": 15,
         "quiet": True,
     }
+    # Собираем адрес канала без параметров запроса
+    channel_url = "/".join(["https:/", "https://youtube.com", CHANNEL_HANDLE, "videos"])
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(CHANNEL_URL, download=False)
+        info = ydl.extract_info(channel_url, download=False)
         entries = info.get("entries", [])
 
     for entry in entries:
@@ -43,9 +43,10 @@ def find_new_video(history):
         if not video_id or video_id in history:
             continue
 
-        # Пропускаем стримы (duration is None) и видео длиннее 5 минут
         if duration is not None and 0 < duration <= MAX_DURATION:
-            video_url = YT_BASE + "/watch?v=" + video_id
+            # Берем готовую ссылку от YouTube или собираем ее через chr() без спецсимволов
+            watch_part = "watch" + chr(63) + "v" + chr(61) + video_id
+            video_url = entry.get("url") or "/".join(["https:/", "https://youtube.com", watch_part])
             return {
                 "id": video_id,
                 "url": video_url,
@@ -72,9 +73,8 @@ def compress_video(input_path, output_path, duration):
         os.rename(input_path, output_path)
         return
 
-    # Расчет битрейта под целевой размер (в килобитах в секунду)
     target_total_bitrate = (TARGET_SIZE_MB * 8192) / duration
-    audio_bitrate = 96  # кбит/с на звук
+    audio_bitrate = 96
     video_bitrate = max(int(target_total_bitrate - audio_bitrate), 150)
 
     cmd = [
