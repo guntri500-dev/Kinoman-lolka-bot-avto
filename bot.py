@@ -6,7 +6,7 @@ import yt_dlp
 from deep_translator import GoogleTranslator
 
 # Ссылка на вкладку "Видео" твоего канала
-CHANNEL_URL = "https://www.youtube.com/@OfficialWarhammer40000/videos"
+CHANNEL_URL = "https://youtube.com"
 HISTORY_FILE = "posted_ids.json"
 MAX_DURATION = 300  # 5 минут в секундах
 TARGET_SIZE_MB = 23.0  # Целевой размер с запасом (лимит Лолки 25 МБ)
@@ -43,7 +43,7 @@ def find_new_video(history):
         if duration is not None and 0 < duration <= MAX_DURATION:
             return {
                 "id": video_id,
-                "url": f"https://youtube.com{video_id}",
+                "url": "https://youtube.com" + video_id,
                 "title": entry.get("title", "Без названия"),
                 "duration": duration,
             }
