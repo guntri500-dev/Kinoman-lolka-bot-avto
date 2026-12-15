@@ -5,7 +5,7 @@ import requests
 import yt_dlp
 from deep_translator import GoogleTranslator, MyMemoryTranslator
 
-CHANNEL_URL = "https://youtube.com/@OfficialWarhammer40000"
+CHANNEL_URL = "https://youtube.com/@OfficialWarhammer40000/videos"
 POSTED_FILE = "posted_ids.json"
 COOKIES_FILE = "cookies.txt"
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
