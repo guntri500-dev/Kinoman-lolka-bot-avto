@@ -7,9 +7,11 @@ from deep_translator import GoogleTranslator
 
 CHANNEL_URL = "https://youtube.com/@OfficialWarhammer40000/videos"
 POSTED_FILE = "posted_ids.json"
+COOKIES_FILE = "cookies.txt"  # <--- Путь к файлу куки
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 MAX_DURATION = 300
 TARGET_SIZE_MB = 24
+
 
 def load_posted_ids():
     if not os.path.exists(POSTED_FILE):
@@ -20,9 +22,11 @@ def load_posted_ids():
         except json.JSONDecodeError:
             return []
 
+
 def save_posted_ids(ids):
     with open(POSTED_FILE, "w", encoding="utf-8") as f:
         json.dump(ids, f, ensure_ascii=False, indent=2)
+
 
 def find_new_video(posted_ids):
     ydl_opts = {
@@ -30,6 +34,9 @@ def find_new_video(posted_ids):
         "playlistend": 10,
         "quiet": True,
     }
+    if os.path.exists(COOKIES_FILE):  # <--- Подключаем куки для чтения канала
+        ydl_opts["cookiefile"] = COOKIES_FILE
+
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(CHANNEL_URL, download=False)
         entries = info.get("entries", [])
@@ -45,6 +52,7 @@ def find_new_video(posted_ids):
             return vid_id, title, duration
     return None, None, None
 
+
 def download_video(video_id, output_path="raw_video.mp4"):
     if os.path.exists(output_path):
         os.remove(output_path)
@@ -55,15 +63,14 @@ def download_video(video_id, output_path="raw_video.mp4"):
         "outtmpl": output_path,
         "merge_output_format": "mp4",
         "remote_components": ["ejs:github"],
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android_vr", "tv", "web"]
-            }
-        },
         "quiet": False,
     }
+    if os.path.exists(COOKIES_FILE):  # <--- Подключаем куки для скачивания видео
+        ydl_opts["cookiefile"] = COOKIES_FILE
+
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([query])
+
 
 def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
     if os.path.exists(output_path):
@@ -94,12 +101,14 @@ def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
     ]
     subprocess.run(cmd, check=True)
 
+
 def translate_title(title):
     try:
         return GoogleTranslator(source="auto", target="ru").translate(title)
     except Exception as e:
         print(f"Ошибка перевода: {e}")
         return title
+
 
 def send_to_lolka(video_path, caption):
     if not WEBHOOK_URL:
@@ -121,6 +130,7 @@ def send_to_lolka(video_path, caption):
     print(f"Тело ответа: {response.text}")
     response.raise_for_status()
 
+
 def main():
     posted_ids = load_posted_ids()
     vid_id, title, duration = find_new_video(posted_ids)
@@ -141,6 +151,7 @@ def main():
     posted_ids.append(vid_id)
     save_posted_ids(posted_ids)
     print("Готово! ID видео сохранён.")
+
 
 if __name__ == "__main__":
     main()
