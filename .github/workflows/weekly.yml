@@ -1,0 +1,41 @@
+name: Weekly YouTube to Lolka
+
+on:
+  schedule:
+    # Запуск каждый понедельник в 12:00 по UTC (15:00 по Москве)
+    - cron: '0 12 * * 1'
+  workflow_dispatch: # Позволяет запускать скрипт вручную кнопкой
+
+permissions:
+  contents: write # Разрешает боту обновлять файл posted_ids.json в репозитории
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачивание репозитория
+        uses: actions/checkout@v4
+
+      - name: Настройка Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Установка FFmpeg и зависимостей
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          pip install -r requirements.txt
+
+      - name: Запуск бота
+        env:
+          LOLKA_WEBHOOK_URL: ${{ secrets.LOLKA_WEBHOOK_URL }}
+        run: python bot.py
+
+      - name: Сохранение истории posted_ids.json
+        run: |
+          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          git add posted_ids.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Обновлен список отправленных видео" && git push)
