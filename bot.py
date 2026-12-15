@@ -1,91 +1,99 @@
-import json
 import os
+import json
 import subprocess
 import requests
 import yt_dlp
 from deep_translator import GoogleTranslator
 
-CHANNEL_HANDLE = "@OfficialWarhammer40000"
-HISTORY_FILE = "posted_ids.json"
-MAX_DURATION = 300  # 5 минут в секундах
-TARGET_SIZE_MB = 23.0  # Целевой размер с запасом (лимит Лолки 25 МБ)
+CHANNEL_URL = "https://www.youtube.com/@OfficialWarhammer40000/videos"
+POSTED_FILE = "posted_ids.json"
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
+MAX_DURATION = 300
+TARGET_SIZE_MB = 24
 
 
-def load_history():
-    if os.path.exists(HISTORY_FILE):
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+def load_posted_ids():
+    if not os.path.exists(POSTED_FILE):
+        return []
+    with open(POSTED_FILE, "r", encoding="utf-8") as f:
+        try:
             return json.load(f)
-    return []
+        except json.JSONDecodeError:
+            return []
 
 
-def save_history(history):
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(history, f, ensure_ascii=False, indent=2)
+def save_posted_ids(ids):
+    with open(POSTED_FILE, "w", encoding="utf-8") as f:
+        json.dump(ids, f, ensure_ascii=False, indent=2)
 
 
-def find_new_video(history):
+def find_new_video(posted_ids):
     ydl_opts = {
         "extract_flat": True,
-        "playlistend": 15,
+        "playlistend": 10,
         "quiet": True,
     }
-    # Собираем адрес канала без параметров запроса
-    channel_url = "/".join(["https:/", "https://youtube.com", CHANNEL_HANDLE, "videos"])
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(channel_url, download=False)
+        info = ydl.extract_info(CHANNEL_URL, download=False)
         entries = info.get("entries", [])
 
     for entry in entries:
-        video_id = entry.get("id")
-        duration = entry.get("duration")
+        vid_id = entry.get("id")
+        duration = entry.get("duration") or 0
+        title = entry.get("title", "Warhammer 40,000 Video")
 
-        if not video_id or video_id in history:
+        if not vid_id or vid_id in posted_ids:
             continue
-
-        if duration is not None and 0 < duration <= MAX_DURATION:
-            # Берем готовую ссылку от YouTube или собираем ее через chr() без спецсимволов
-            watch_part = "watch" + chr(63) + "v" + chr(61) + video_id
-            video_url = entry.get("url") or "/".join(["https:/", "https://youtube.com", watch_part])
-            return {
-                "id": video_id,
-                "url": video_url,
-                "title": entry.get("title", "Без названия"),
-                "duration": duration,
-            }
-    return None
+        if 0 < duration <= MAX_DURATION:
+            return vid_id, title, duration
+    return None, None, None
 
 
-def download_video(url, output_path="raw_video.mp4"):
+def download_video(video_id, output_path="raw_video.mp4"):
+    if os.path.exists(output_path):
+        os.remove(output_path)
+
+    # Используем префикс ytsearch1: вместо URL, чтобы избежать проблем со слэшами и доменами
+    query = f"ytsearch1:{video_id}"
     ydl_opts = {
-        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
+        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "outtmpl": output_path,
         "merge_output_format": "mp4",
-        "quiet": True,
+        "quiet": False,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+        ydl.download([query])
 
 
-def compress_video(input_path, output_path, duration):
-    file_size_mb = os.path.getsize(input_path) / (1024 * 1024)
-    if file_size_mb <= 24.0:
+def compress_video(input_path="raw_video.mp4", output_path="final_video.mp4"):
+    if os.path.exists(output_path):
+        os.remove(output_path)
+
+    size_mb = os.path.getsize(input_path) / (1024 * 1024)
+    if size_mb <= TARGET_SIZE_MB:
         os.rename(input_path, output_path)
         return
 
-    target_total_bitrate = (TARGET_SIZE_MB * 8192) / duration
-    audio_bitrate = 96
-    video_bitrate = max(int(target_total_bitrate - audio_bitrate), 150)
+    probe_cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", input_path
+    ]
+    duration = float(subprocess.check_output(probe_cmd).decode().strip())
+
+    # Расчёт битрейта с запасом под целевой размер 24 МБ
+    target_total_kbps = int((TARGET_SIZE_MB * 8192) / duration * 0.9)
+    audio_kbps = 96
+    video_kbps = max(target_total_kbps - audio_kbps, 250)
 
     cmd = [
         "ffmpeg", "-y", "-i", input_path,
-        "-c:v", "libx264", "-b:v", f"{video_bitrate}k",
-        "-maxrate", f"{video_bitrate}k", "-bufsize", f"{video_bitrate * 2}k",
+        "-c:v", "libx264", "-b:v", f"{video_kbps}k",
+        "-maxrate", f"{video_kbps}k", "-bufsize", f"{video_kbps * 2}k",
         "-vf", "scale='min(1280,iw)':-2",
-        "-c:a", "aac", "-b:a", f"{audio_bitrate}k",
+        "-c:a", "aac", "-b:a", f"{audio_kbps}k",
         output_path
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(cmd, check=True)
 
 
 def translate_title(title):
@@ -96,50 +104,47 @@ def translate_title(title):
         return title
 
 
-def send_to_lolka(file_path, text):
+def send_to_lolka(video_path, caption):
     if not WEBHOOK_URL:
-        raise ValueError("Переменная LOLKA_WEBHOOK_URL не найдена в Secrets!")
+        raise ValueError("Не задан секрет LOLKA_WEBHOOK_URL")
 
-    with open(file_path, "rb") as f:
+    payload = {"content": caption}
+    with open(video_path, "rb") as f:
         files = {
-            "file": ("video.mp4", f, "video/mp4")
+            "file": ("warhammer_video.mp4", f, "video/mp4")
         }
-        payload = {
-            "content": text
-        }
-        response = requests.post(WEBHOOK_URL, data=payload, files=files, timeout=120)
-        response.raise_for_status()
+        response = requests.post(
+            WEBHOOK_URL,
+            data={"payload_json": json.dumps(payload, ensure_ascii=False)},
+            files=files,
+            timeout=120
+        )
+
+    print(f"Статус ответа Лолки: {response.status_code}")
+    print(f"Тело ответа: {response.text}")
+    response.raise_for_status()
 
 
 def main():
-    history = load_history()
-    video = find_new_video(history)
+    posted_ids = load_posted_ids()
+    vid_id, title, duration = find_new_video(posted_ids)
 
-    if not video:
-        print("Подходящих новых видео (до 5 минут) не найдено. Пропускаем неделю.")
+    if not vid_id:
+        print("Новых подходящих видео не найдено.")
         return
 
-    print(f"Найдено видео: {video['title']} ({video['url']})")
-    raw_file = "raw_video.mp4"
-    final_file = "final_video.mp4"
+    print(f"Найдено видео: {title} (ID: {vid_id}, длительность: {duration} сек.)")
+    download_video(vid_id)
+    compress_video()
 
-    download_video(video["url"], raw_file)
-    compress_video(raw_file, final_file, video["duration"])
+    ru_title = translate_title(title)
+    caption = f"🎬 **{ru_title}**\n_{title}_"
 
-    final_size = os.path.getsize(final_file) / (1024 * 1024)
-    print(f"Итоговый размер файла: {final_size:.2f} МБ")
+    send_to_lolka("final_video.mp4", caption)
 
-    if final_size > 24.5:
-        raise RuntimeError(f"Файл слишком большой после сжатия ({final_size:.2f} МБ)")
-
-    ru_title = translate_title(video["title"])
-    message = f"**{ru_title}**\n{video['url']}"
-
-    send_to_lolka(final_file, message)
-    print("Видео успешно отправлено в Лолку!")
-
-    history.append(video["id"])
-    save_history(history)
+    posted_ids.append(vid_id)
+    save_posted_ids(posted_ids)
+    print("Готово! ID видео сохранён.")
 
 
 if __name__ == "__main__":
