@@ -35,6 +35,7 @@ jobs:
       - name: Run python bot.py
         env:
           LOLKA_WEBHOOK_URL: ${{ secrets.LOLKA_WEBHOOK_URL }}
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: python bot.py
 
       - name: Сохранение posted_ids.json
