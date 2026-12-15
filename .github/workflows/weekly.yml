@@ -2,17 +2,15 @@ name: Weekly YouTube to Lolka
 
 on:
   schedule:
-    # Запуск каждый понедельник в 12:00 по UTC (15:00 по Москве)
-    - cron: '0 12 * * 1'
-  workflow_dispatch: # Позволяет запускать скрипт вручную кнопкой
+    - cron: '0 10 * * 0'
+  workflow_dispatch:
 
 permissions:
-  contents: write # Разрешает боту обновлять файл posted_ids.json в репозитории
+  contents: write
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-
     steps:
       - name: Скачивание репозитория
         uses: actions/checkout@v4
@@ -22,20 +20,27 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Установка Deno (JS runtime для yt-dlp)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
       - name: Установка FFmpeg и зависимостей
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          pip install -r requirements.txt
+          pip install --upgrade pip
+          pip install -U "yt-dlp[default]" requests deep-translator
 
-      - name: Запуск бота
+      - name: Run python bot.py
         env:
           LOLKA_WEBHOOK_URL: ${{ secrets.LOLKA_WEBHOOK_URL }}
         run: python bot.py
 
-      - name: Сохранение истории posted_ids.json
+      - name: Сохранение posted_ids.json
         run: |
-          git config --local user.email "github-actions[bot]@https://github.com"
-          git config --local user.name "github-actions[bot]"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
           git add posted_ids.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Обновлен список отправленных видео" && git push)
+          git diff --staged --quiet || git commit -m "Update posted_ids.json"
+          git push
