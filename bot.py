@@ -20,9 +20,9 @@ WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 
 MAX_DURATION = 600        # Максимум 10 минут
 TARGET_SIZE_MB = 24.0     # Целевой размер (безопасный запас под лимит 25 МБ)
-MAX_AGE_HOURS = 24        # За последние сутки
 PLAYLIST_END = 30         # Сколько последних видео с канала смотреть
 TOP_COUNT = 12            # Сколько видео отправлять за запуск
+MAX_DAYS_BACK = 2         # FIX: «сегодня» + «вчера» (0 — только сегодня, 1 — сегодня+вчера)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -83,7 +83,7 @@ def find_new_videos(posted_ids):
         info = ydl.extract_info(CHANNEL_URL, download=False)
         entries = info.get("entries", []) or []
 
-    now_ts = time.time()
+    today = datetime.now(timezone.utc).date()
     candidates = []
 
     for entry in entries:
@@ -97,19 +97,19 @@ def find_new_videos(posted_ids):
         if duration <= 0 or duration > MAX_DURATION:
             continue
 
+        # FIX: фильтр по дате — «сегодня» и «вчера» (MAX_DAYS_BACK=2 → days_diff <= 1)
         upload_date = entry.get("upload_date")
-        age_hours = None
         if upload_date and len(str(upload_date)) == 8:
             try:
-                dt = datetime.strptime(str(upload_date), "%Y%m%d").replace(tzinfo=timezone.utc)
-                age_hours = (now_ts - dt.timestamp()) / 3600.0
+                dt = datetime.strptime(str(upload_date), "%Y%m%d").date()
+                days_diff = (today - dt).days
+                if days_diff > MAX_DAYS_BACK:
+                    continue
             except Exception:
                 pass
+        # если upload_date нет — пропускаем фильтр по дате (берём всё)
 
-        if age_hours is not None and age_hours > MAX_AGE_HOURS:
-            continue
-
-        title = entry.get("title") or "Kinoman Trailer"
+        title = entry.get("title") or "Trailer"
         view_count = int(entry.get("view_count") or 0)
 
         candidates.append({
@@ -119,11 +119,10 @@ def find_new_videos(posted_ids):
             "duration": duration,
             "view_count": view_count,
             "upload_date": upload_date,
-            "age_hours": age_hours,
         })
 
     # Без сортировки — порядок как отдаёт YouTube (сверху свежие)
-    log.info("Найдено новых подходящих видео за сутки: %d", len(candidates))
+    log.info("Найдено новых подходящих видео за %d дн.: %d", MAX_DAYS_BACK, len(candidates))
     return candidates
 
 
@@ -387,7 +386,7 @@ def main():
     candidates = find_new_videos(posted_ids)
 
     if not candidates:
-        log.info("Новых подходящих видео за сутки не найдено.")
+        log.info("Новых подходящих видео за %d дн. не найдено.", MAX_DAYS_BACK)
         return
 
     sent_count = 0
