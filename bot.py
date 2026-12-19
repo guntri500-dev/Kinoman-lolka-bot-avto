@@ -21,8 +21,8 @@ WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 MAX_DURATION = 600        # Максимум 10 минут
 TARGET_SIZE_MB = 24.0     # Целевой размер (безопасный запас под лимит 25 МБ)
 PLAYLIST_END = 30         # Сколько последних видео с канала смотреть
-TOP_COUNT = 12            # Сколько видео отправлять за запуск
-MAX_DAYS_BACK = 4         # FIX: «сегодня» + «вчера» (0 — только сегодня, 1 — сегодня+вчера)
+TOP_COUNT = 1             # FIX: строго 1 ролик за запуск
+MAX_DAYS_BACK = 4         # «сегодня» + «вчера»
 
 logging.basicConfig(
     level=logging.INFO,
@@ -97,7 +97,6 @@ def find_new_videos(posted_ids):
         if duration <= 0 or duration > MAX_DURATION:
             continue
 
-        # FIX: фильтр по дате — «сегодня» и «вчера» (MAX_DAYS_BACK=2 → days_diff <= 1)
         upload_date = entry.get("upload_date")
         if upload_date and len(str(upload_date)) == 8:
             try:
@@ -107,7 +106,6 @@ def find_new_videos(posted_ids):
                     continue
             except Exception:
                 pass
-        # если upload_date нет — пропускаем фильтр по дате (берём всё)
 
         title = entry.get("title") or "Trailer"
         view_count = int(entry.get("view_count") or 0)
@@ -277,7 +275,6 @@ def prepare_video_for_lolka(input_path, output_path, duration, thumb_path=None):
     target_total_bitrate = (TARGET_SIZE_MB * 8192) / max(duration, 1.0) * 0.92
     video_bitrate = max(int(target_total_bitrate - audio_bitrate), 180)
 
-    # Для коротких роликов (<= 4 мин) оставляем 720p, для длинных — 540p
     scale_filter = "scale='min(1280,iw)':-2" if duration <= 240 else "scale='min(960,iw)':-2"
 
     passlog_base = os.path.join(tempfile.gettempdir(), f"ffpass_{os.getpid()}_{int(time.time())}")
