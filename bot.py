@@ -21,7 +21,7 @@ WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 MAX_DURATION = 600        # Максимум 10 минут
 TARGET_SIZE_MB = 24.0     # Целевой размер (безопасный запас под лимит 25 МБ)
 PLAYLIST_END = 30         # Сколько последних видео с канала смотреть
-TOP_COUNT = 1             # FIX: строго 1 ролик за запуск
+TOP_COUNT = 2             # FIX: строго 2 ролика за запуск
 MAX_DAYS_BACK = 4         # «сегодня» + «вчера»
 
 logging.basicConfig(
