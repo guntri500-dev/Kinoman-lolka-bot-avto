@@ -27,6 +27,13 @@ TOP_COUNT = 2             # FIX: строго 2 ролика за запуск
 MAX_DAYS_BACK = 4         # «сегодня» + «вчера»
 MAX_RETRY_OVERFLOW = 3    # Сколько раз пережимать, если вылезли за HARD_LIMIT_MB
 
+# Сетевые настройки
+FORCE_IPV4 = True         # Принудительно IPv4 (лечит "Network is unreachable")
+DOWNLOAD_RETRIES = 3      # Сколько раз пробовать скачать одно видео
+DOWNLOAD_RETRY_DELAY = 8  # Пауза между попытками скачивания, сек
+# Прокси (если нужен): например "http://user:pass@host:port" или "socks5://host:port"
+PROXY_URL = os.environ.get("YTDLP_PROXY", "")
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -69,18 +76,30 @@ def build_seen_sets(posted):
     return seen_ids, seen_yt
 
 
+def _base_ydl_opts():
+    """Общие опции yt-dlp: IPv4, прокси, куки."""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+    }
+    if FORCE_IPV4:
+        opts["force_ipv4"] = True
+    if PROXY_URL:
+        opts["proxy"] = PROXY_URL
+    if os.path.exists(COOKIES_FILE) and os.path.getsize(COOKIES_FILE) > 50:
+        opts["cookiefile"] = COOKIES_FILE
+    return opts
+
+
 # === ПОИСК НОВЫХ ВИДЕО НА КАНАЛЕ ===
 def find_new_videos(posted_ids):
     seen_ids, seen_yt = build_seen_sets(posted_ids)
 
-    ydl_opts = {
+    ydl_opts = _base_ydl_opts()
+    ydl_opts.update({
         "extract_flat": True,
         "playlistend": PLAYLIST_END,
-        "quiet": True,
-        "no_warnings": True,
-    }
-    if os.path.exists(COOKIES_FILE) and os.path.getsize(COOKIES_FILE) > 50:
-        ydl_opts["cookiefile"] = COOKIES_FILE
+    })
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(CHANNEL_URL, download=False)
@@ -127,25 +146,43 @@ def find_new_videos(posted_ids):
 
 
 # === СКАЧИВАНИЕ ===
-def download_video(video_id, output_path):
+def _download_once(video_id, output_path):
     if os.path.exists(output_path):
         os.remove(output_path)
 
     query = f"https://www.youtube.com/watch?v={video_id}"
-    ydl_opts = {
+    ydl_opts = _base_ydl_opts()
+    ydl_opts.update({
         "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
         "outtmpl": output_path,
         "merge_output_format": "mp4",
         "remote_components": ["ejs:github"],
-        "quiet": True,
-        "no_warnings": True,
         "noplaylist": True,
-    }
-    if os.path.exists(COOKIES_FILE) and os.path.getsize(COOKIES_FILE) > 50:
-        ydl_opts["cookiefile"] = COOKIES_FILE
+        "retries": 5,
+        "fragment_retries": 5,
+        "socket_timeout": 30,
+    })
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([query])
+
+
+def download_video(video_id, output_path):
+    """Скачивание с ретраями — лечит временные сетевые сбои."""
+    last_exc = None
+    for attempt in range(1, DOWNLOAD_RETRIES + 1):
+        try:
+            _download_once(video_id, output_path)
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 10000:
+                return
+            raise RuntimeError("Файл не создан или слишком мал")
+        except Exception as e:
+            last_exc = e
+            log.warning("Скачивание %s: попытка %d/%d не удалась: %s",
+                        video_id, attempt, DOWNLOAD_RETRIES, e)
+            if attempt < DOWNLOAD_RETRIES:
+                time.sleep(DOWNLOAD_RETRY_DELAY * attempt)
+    raise last_exc if last_exc else RuntimeError("Не удалось скачать видео")
 
 
 # === ПРЕВЬЮ ===
@@ -260,7 +297,6 @@ def prepend_thumbnail_frame(video_path, thumb_path, output_path):
 # === СЖАТИЕ ===
 def _encode_two_pass(input_path, output_path, duration, video_bitrate,
                      audio_bitrate, scale_filter):
-    """Один прогон 2-pass с заданным видео-битрейтом. Возвращает True при успехе."""
     passlog_base = os.path.join(
         tempfile.gettempdir(),
         f"ffpass_{os.getpid()}_{int(time.time() * 1000)}"
@@ -306,7 +342,6 @@ def _encode_two_pass(input_path, output_path, duration, video_bitrate,
 
 
 def _normalize_audio_mono(input_path, output_path, audio_bitrate):
-    """Видео копируется, аудио → моно AAC. Для лёгких файлов без пережатия видео."""
     cmd = [
         "ffmpeg", "-y", "-i", input_path,
         "-c:v", "copy",
@@ -336,9 +371,6 @@ def prepare_video_for_lolka(input_path, output_path, duration, thumb_path=None):
         _normalize_audio_mono(temp_with_cover, output_path, AUDIO_BITRATE_MONO)
         if os.path.exists(temp_with_cover):
             os.remove(temp_with_cover)
-        # На всякий случай: если даже без пережатия видео вылезли за HARD_LIMIT
-        # (бывает, если исходник был ~24.5 МБ и аудио-перекодирование добавило чуток),
-        # уходим в цикл пережатия ниже.
         if os.path.getsize(output_path) / (1024 * 1024) <= HARD_LIMIT_MB:
             return
         log.warning(
@@ -372,16 +404,13 @@ def prepare_video_for_lolka(input_path, output_path, duration, thumb_path=None):
         if final_mb <= HARD_LIMIT_MB:
             break
 
-        # Вылезли за потолок — снижаем цель и пробуем снова
         overflow = final_mb - current_target
-        # Снижаем цель на величину перелёта + 0.3 МБ запаса
         current_target = max(current_target - overflow - 0.3, 5.0)
         log.warning(
             "Файл %.2f МБ > потолка %.2f МБ! Снижаем цель до %.2f МБ и пережимаем...",
             final_mb, HARD_LIMIT_MB, current_target
         )
     else:
-        # Все попытки исчерпаны — последний шанс: жёсткий потолок
         final_mb = os.path.getsize(output_path) / (1024 * 1024)
         if final_mb > HARD_LIMIT_MB:
             raise RuntimeError(
@@ -492,7 +521,6 @@ def main():
                                     thumb_file if has_thumb else None)
             final_size = os.path.getsize(final_file) / (1024 * 1024)
 
-            # Финальная страховка — не отправляем, если вылезли за потолок
             if final_size > HARD_LIMIT_MB:
                 log.error("Видео %s всё ещё %.2f МБ > %.2f МБ — пропускаем.",
                           vid_id, final_size, HARD_LIMIT_MB)
