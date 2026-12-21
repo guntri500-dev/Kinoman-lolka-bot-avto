@@ -19,10 +19,13 @@ COOKIES_FILE = "cookies.txt"
 WEBHOOK_URL = os.environ.get("LOLKA_WEBHOOK_URL")
 
 MAX_DURATION = 600        # Максимум 10 минут
-TARGET_SIZE_MB = 24.0     # Целевой размер (безопасный запас под лимит 25 МБ)
+HARD_LIMIT_MB = 24.9      # Абсолютный потолок — никогда не превышаем
+TARGET_SIZE_MB = 24.6     # Целимся сюда (запас 0.3 МБ под разброс 2-pass/VBV)
+AUDIO_BITRATE_MONO = 32   # Моно AAC 32k ≈ стерео 64k по качеству
 PLAYLIST_END = 30         # Сколько последних видео с канала смотреть
 TOP_COUNT = 2             # FIX: строго 2 ролика за запуск
 MAX_DAYS_BACK = 4         # «сегодня» + «вчера»
+MAX_RETRY_OVERFLOW = 3    # Сколько раз пережимать, если вылезли за HARD_LIMIT_MB
 
 logging.basicConfig(
     level=logging.INFO,
@@ -119,7 +122,6 @@ def find_new_videos(posted_ids):
             "upload_date": upload_date,
         })
 
-    # Без сортировки — порядок как отдаёт YouTube (сверху свежие)
     log.info("Найдено новых подходящих видео за %d дн.: %d", MAX_DAYS_BACK, len(candidates))
     return candidates
 
@@ -131,7 +133,7 @@ def download_video(video_id, output_path):
 
     query = f"https://www.youtube.com/watch?v={video_id}"
     ydl_opts = {
-        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
         "outtmpl": output_path,
         "merge_output_format": "mp4",
         "remote_components": ["ejs:github"],
@@ -256,6 +258,65 @@ def prepend_thumbnail_frame(video_path, thumb_path, output_path):
 
 
 # === СЖАТИЕ ===
+def _encode_two_pass(input_path, output_path, duration, video_bitrate,
+                     audio_bitrate, scale_filter):
+    """Один прогон 2-pass с заданным видео-битрейтом. Возвращает True при успехе."""
+    passlog_base = os.path.join(
+        tempfile.gettempdir(),
+        f"ffpass_{os.getpid()}_{int(time.time() * 1000)}"
+    )
+
+    pass1 = [
+        "ffmpeg", "-y", "-i", input_path,
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-preset", "slow",
+        "-b:v", f"{video_bitrate}k",
+        "-vf", scale_filter,
+        "-pass", "1", "-passlogfile", passlog_base,
+        "-an", "-f", "null", os.devnull
+    ]
+    pass2 = [
+        "ffmpeg", "-y", "-i", input_path,
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-preset", "slow",
+        "-b:v", f"{video_bitrate}k",
+        "-maxrate", f"{int(video_bitrate * 1.4)}k",
+        "-bufsize", f"{video_bitrate * 2.8}k",
+        "-vf", scale_filter,
+        "-pass", "2", "-passlogfile", passlog_base,
+        "-c:a", "aac", "-b:a", f"{audio_bitrate}k", "-ac", "1",
+        "-movflags", "+faststart", output_path
+    ]
+
+    try:
+        subprocess.run(pass1, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(pass2, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        for suffix in ("-0.log", "-0.log.mbtree"):
+            p = passlog_base + suffix
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+    return os.path.exists(output_path) and os.path.getsize(output_path) > 20000
+
+
+def _normalize_audio_mono(input_path, output_path, audio_bitrate):
+    """Видео копируется, аудио → моно AAC. Для лёгких файлов без пережатия видео."""
+    cmd = [
+        "ffmpeg", "-y", "-i", input_path,
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", f"{audio_bitrate}k", "-ac", "1",
+        "-movflags", "+faststart", output_path
+    ]
+    subprocess.run(cmd, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def prepare_video_for_lolka(input_path, output_path, duration, thumb_path=None):
     temp_with_cover = f"temp_cover_{os.path.basename(output_path)}"
     for f in (output_path, temp_with_cover):
@@ -265,47 +326,71 @@ def prepare_video_for_lolka(input_path, output_path, duration, thumb_path=None):
     prepend_thumbnail_frame(input_path, thumb_path, temp_with_cover)
 
     raw_size_mb = os.path.getsize(temp_with_cover) / (1024 * 1024)
+
+    # --- Ветка 1: файл уже лёгкий — видео без пережатия, только аудио в моно ---
     if raw_size_mb <= TARGET_SIZE_MB:
-        log.info("Файл с превью весит %.2f МБ (<= %.2f МБ), отправляем без пережатия.", raw_size_mb, TARGET_SIZE_MB)
-        os.rename(temp_with_cover, output_path)
-        return
+        log.info(
+            "Файл с превью весит %.2f МБ (<= %.2f МБ), видео без пережатия, аудио → моно %dk.",
+            raw_size_mb, TARGET_SIZE_MB, AUDIO_BITRATE_MONO
+        )
+        _normalize_audio_mono(temp_with_cover, output_path, AUDIO_BITRATE_MONO)
+        if os.path.exists(temp_with_cover):
+            os.remove(temp_with_cover)
+        # На всякий случай: если даже без пережатия видео вылезли за HARD_LIMIT
+        # (бывает, если исходник был ~24.5 МБ и аудио-перекодирование добавило чуток),
+        # уходим в цикл пережатия ниже.
+        if os.path.getsize(output_path) / (1024 * 1024) <= HARD_LIMIT_MB:
+            return
+        log.warning(
+            "После нормализации аудио файл %.2f МБ > %.2f МБ — переходим к пережатию.",
+            os.path.getsize(output_path) / (1024 * 1024), HARD_LIMIT_MB
+        )
 
-    log.info("Файл весит %.2f МБ, сжимаем в 2 прохода до %.2f МБ...", raw_size_mb, TARGET_SIZE_MB)
-    audio_bitrate = 64
-    target_total_bitrate = (TARGET_SIZE_MB * 8192) / max(duration, 1.0) * 0.92
-    video_bitrate = max(int(target_total_bitrate - audio_bitrate), 180)
-
+    # --- Ветка 2: 2-pass сжатие с гарантией не вылезти за HARD_LIMIT_MB ---
     scale_filter = "scale='min(1280,iw)':-2" if duration <= 240 else "scale='min(960,iw)':-2"
 
-    passlog_base = os.path.join(tempfile.gettempdir(), f"ffpass_{os.getpid()}_{int(time.time())}")
+    current_target = TARGET_SIZE_MB
+    for attempt in range(1, MAX_RETRY_OVERFLOW + 1):
+        target_total_bitrate = (current_target * 8192) / max(duration, 1.0) * 0.97
+        video_bitrate = max(int(target_total_bitrate - AUDIO_BITRATE_MONO), 180)
 
-    pass1 = [
-        "ffmpeg", "-y", "-i", temp_with_cover,
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-b:v", f"{video_bitrate}k",
-        "-vf", scale_filter, "-pass", "1", "-passlogfile", passlog_base,
-        "-an", "-f", "null", os.devnull
-    ]
-    pass2 = [
-        "ffmpeg", "-y", "-i", temp_with_cover,
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-b:v", f"{video_bitrate}k",
-        "-maxrate", f"{int(video_bitrate * 1.25)}k", "-bufsize", f"{video_bitrate * 2}k",
-        "-vf", scale_filter, "-pass", "2", "-passlogfile", passlog_base,
-        "-c:a", "aac", "-b:a", f"{audio_bitrate}k",
-        "-movflags", "+faststart", output_path
-    ]
-    subprocess.run(pass1, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(pass2, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log.info(
+            "Попытка %d/%d: сжимаем в 2 прохода (цель %.2f МБ, видео %d kbps, аудио моно %dk)...",
+            attempt, MAX_RETRY_OVERFLOW, current_target, video_bitrate, AUDIO_BITRATE_MONO
+        )
+
+        ok = _encode_two_pass(
+            temp_with_cover, output_path, duration,
+            video_bitrate, AUDIO_BITRATE_MONO, scale_filter
+        )
+        if not ok:
+            raise RuntimeError("ffmpeg 2-pass не создал выходной файл")
+
+        final_mb = os.path.getsize(output_path) / (1024 * 1024)
+        log.info("Готово: %.2f МБ (видео ~%d kbps)", final_mb, video_bitrate)
+
+        if final_mb <= HARD_LIMIT_MB:
+            break
+
+        # Вылезли за потолок — снижаем цель и пробуем снова
+        overflow = final_mb - current_target
+        # Снижаем цель на величину перелёта + 0.3 МБ запаса
+        current_target = max(current_target - overflow - 0.3, 5.0)
+        log.warning(
+            "Файл %.2f МБ > потолка %.2f МБ! Снижаем цель до %.2f МБ и пережимаем...",
+            final_mb, HARD_LIMIT_MB, current_target
+        )
+    else:
+        # Все попытки исчерпаны — последний шанс: жёсткий потолок
+        final_mb = os.path.getsize(output_path) / (1024 * 1024)
+        if final_mb > HARD_LIMIT_MB:
+            raise RuntimeError(
+                f"Не удалось уложиться в {HARD_LIMIT_MB} МБ за {MAX_RETRY_OVERFLOW} попыток "
+                f"(последний размер {final_mb:.2f} МБ)"
+            )
 
     if os.path.exists(temp_with_cover):
         os.remove(temp_with_cover)
-
-    for suffix in ("-0.log", "-0.log.mbtree"):
-        p = passlog_base + suffix
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except Exception:
-                pass
 
 
 # === ПЕРЕВОД ===
@@ -357,7 +442,8 @@ def send_to_lolka(video_path, caption):
                         retry_after = float(ra)
                 except Exception:
                     pass
-                log.warning("Lolka HTTP %s, повтор через %.1f с (попытка %d/3)", response.status_code, retry_after, attempt + 1)
+                log.warning("Lolka HTTP %s, повтор через %.1f с (попытка %d/3)",
+                            response.status_code, retry_after, attempt + 1)
                 time.sleep(retry_after)
                 continue
             response.raise_for_status()
@@ -402,11 +488,14 @@ def main():
 
             download_video(vid_id, raw_file)
             has_thumb = download_youtube_thumbnail(vid_id, thumb_file)
-            prepare_video_for_lolka(raw_file, final_file, item["duration"], thumb_file if has_thumb else None)
+            prepare_video_for_lolka(raw_file, final_file, item["duration"],
+                                    thumb_file if has_thumb else None)
             final_size = os.path.getsize(final_file) / (1024 * 1024)
 
-            if final_size > 24.5:
-                log.warning("Видео %s слишком тяжелое после сжатия (%.2f МБ), пропускаем.", vid_id, final_size)
+            # Финальная страховка — не отправляем, если вылезли за потолок
+            if final_size > HARD_LIMIT_MB:
+                log.error("Видео %s всё ещё %.2f МБ > %.2f МБ — пропускаем.",
+                          vid_id, final_size, HARD_LIMIT_MB)
                 continue
 
             ru_title = translate_title(item["title"])
@@ -424,8 +513,7 @@ def main():
             log.error("Ошибка при обработке видео %s: %s", vid_id, e)
         finally:
             for f in (raw_file, final_file, thumb_file,
-                      f"temp_cover_{final_file}",
-                      "ffmpeg2pass-0.log", "ffmpeg2pass-0.log.mbtree"):
+                      f"temp_cover_{final_file}"):
                 if os.path.exists(f):
                     try:
                         os.remove(f)
